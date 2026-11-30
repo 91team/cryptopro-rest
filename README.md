@@ -26,6 +26,12 @@ docker run --rm -it -p "3001:3000" -v "$(pwd)/keys:/var/opt/cprocsp/keys/root" \
 
 `curl -H 'Authorization: Bearer c042ee2fa0f5bd5a3bceeae6f5cd8de066d6d9b9fd7' -d 'data for signing' -X POST http://localhost:3001/api/sign`
 
+Verify a detached signature returned by `/api/sign` (`data` is base64 of the signed data):
+
+`curl -H 'Authorization: Bearer c042ee2fa0f5bd5a3bceeae6f5cd8de066d6d9b9fd7' -d '{"data": "ZGF0YSBmb3Igc2lnbmluZw==", "signature": "<signature>"}' -X POST http://localhost:3001/api/verify`
+
+Response: `{"valid": true}` or `{"valid": false, "error": "[ErrorCode: 0x...]"}`
+
 ## Kubernetes deployment
 
 `kubectl create ns csp`

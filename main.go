@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log"
 	"math/rand"
@@ -80,6 +81,37 @@ func main() {
 		r.Header.Set("Content-Type", "text/plain")
 		w.Write([]byte(signEsia(body)))
 	})
+	// curl -H 'Content-Type: application/json' \
+	//   -d '{"data": "<base64 of signed data>", "signature": "<signature from /api/sign>"}' \
+	//   -X POST localhost:3000/api/verify
+	http.HandleFunc("/api/verify", func(w http.ResponseWriter, r *http.Request) {
+		if "Bearer "+apiKey != r.Header.Get("Authorization") {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req verifyRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(req.Data)
+		if err != nil {
+			http.Error(w, "data must be base64 encoded", http.StatusBadRequest)
+			return
+		}
+		if strings.TrimSpace(req.Signature) == "" {
+			http.Error(w, "signature is required", http.StatusBadRequest)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(verifyData(data, []byte(req.Signature)))
+	})
 	port := getEnv("PORT", "3000")
 	log.Printf("Signer server started on port: %v", port)
 	http.ListenAndServe(":"+port, nil)
@@ -138,6 +170,71 @@ func signData(data []byte) []byte {
 	os.Remove(path + ".sgn")
 
 	return []byte(strings.TrimSuffix(string(content), "\n"))
+}
+
+type verifyRequest struct {
+	Data      string `json:"data"`
+	Signature string `json:"signature"`
+}
+
+type verifyResponse struct {
+	Valid bool   `json:"valid"`
+	Error string `json:"error,omitempty"`
+}
+
+// verifyData checks a detached CMS signature (as produced by /api/sign) against data.
+// Certificate chain is not checked (-nochain), same as when signing.
+func verifyData(data []byte, signature []byte) verifyResponse {
+	dir := "./tmp/"
+	path := dir + genFileName()
+	defer os.Remove(path)
+	defer os.Remove(path + ".sgn")
+
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		log.Println(err.Error())
+		return verifyResponse{Error: "can't write data file"}
+	}
+	if err := os.WriteFile(path+".sgn", signature, 0644); err != nil {
+		log.Println(err.Error())
+		return verifyResponse{Error: "can't write signature file"}
+	}
+
+	cmd := exec.Command(
+		"cryptcp", "-vsignf", "-nochain",
+		"-dir", dir,
+		path,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		log.Printf("Signature verification failed: %v\n%s", err, out)
+		return verifyResponse{Error: cryptcpError(out)}
+	}
+
+	return verifyResponse{Valid: true}
+}
+
+// cryptcpError builds a short message from cryptcp output,
+// e.g. "Invalid Signature. [ErrorCode: 0x200001f9]".
+func cryptcpError(out []byte) string {
+	var msg, code string
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if msg == "" && strings.HasPrefix(line, "Error: ") {
+			msg = strings.TrimPrefix(line, "Error: ")
+		}
+		if i := strings.Index(line, "[ErrorCode:"); i >= 0 {
+			code = line[i:]
+		}
+	}
+	switch {
+	case msg != "" && code != "":
+		return msg + " " + code
+	case code != "":
+		return "signature verification failed " + code
+	case msg != "":
+		return msg
+	}
+	return "signature verification failed"
 }
 
 func calcCertHash() {
