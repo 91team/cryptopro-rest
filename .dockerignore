@@ -4,5 +4,6 @@ Dockerfile
 README.md
 keys
 tmp
-dist
 chart
+dist/*
+!dist/*.tgz

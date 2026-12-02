@@ -1,0 +1,311 @@
+openapi: 3.0.3
+info:
+  title: CryptoPro REST
+  version: "1"
+  description: |
+    Signing, verification and hashing with CryptoPro CSP (GOST R 34.10/34.11-2012).
+
+    The service holds one signing certificate and its key (`KEY_THUMBPRINT`).
+    All binary values (data, hashes, signatures, certificates) are base64 strings.
+
+    All `/v1` endpoints require `Authorization: Bearer <API_KEY>`.
+
+    Errors are returned as `{"error": {"code": "...", "message": "..."}}`.
+    `code` is a CryptoAPI error code (e.g. `0x8010006B`) for CryptoPro errors,
+    otherwise one of `invalid_request`, `unauthorized`, `not_found`, `method_not_allowed`.
+servers:
+  - url: /
+security:
+  - bearerAuth: []
+paths:
+  /v1/certificate:
+    get:
+      summary: Signing certificate
+      operationId: getCertificate
+      responses:
+        "200":
+          description: Certificate of the signing key and its validity period.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CertificateResponse"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/hash:
+    post:
+      summary: GOST R 34.11-2012 hash
+      operationId: hash
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/HashRequest"
+            example:
+              data: ZGF0YSBmb3Igc2lnbmluZw==
+              algorithm: GR3411_2012_256
+      responses:
+        "200":
+          description: Hash in CryptoAPI byte order; can be passed to `/v1/sign` as `digest`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HashResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/CryptoError"
+  /v1/sign:
+    post:
+      summary: Sign data or a hash
+      operationId: sign
+      description: |
+        Pass either `data` or `digest`. `digest` is the GOST R 34.11-2012 hash of the
+        content as returned by `/v1/hash`, with the size matching the key
+        (`GR3411_2012_256` for a 256-bit key, `GR3411_2012_512` for 512-bit, see `/v1/certificate`).
+
+        Formats:
+        - `cades-bes` — detached CAdES-BES signature (CMS, DER) with the signing certificate,
+          `signingCertificateV2` and `signingTime` attributes.
+        - `raw` — raw GOST R 34.10-2012 signature (64 or 128 bytes) in the byte order
+          defined by the standard. Used for ESIA: send it base64url encoded.
+          Made with the `CONTAINER` key if set, otherwise with the certificate key.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SignRequest"
+            examples:
+              cades:
+                summary: CAdES-BES of data
+                value:
+                  data: ZGF0YSBmb3Igc2lnbmluZw==
+                  format: cades-bes
+              raw:
+                summary: Raw signature (ESIA)
+                value:
+                  data: ZGF0YSBmb3Igc2lnbmluZw==
+                  format: raw
+              digest:
+                summary: CAdES-BES of a hash
+                value:
+                  digest: J28wT0tg7H1N13hN00GjI+AaX0MVX0P7TsWnFWnEjlY=
+                  format: cades-bes
+      responses:
+        "200":
+          description: Signature.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SignResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "500":
+          $ref: "#/components/responses/CryptoError"
+  /v1/verify:
+    post:
+      summary: Verify a detached CMS / CAdES-BES signature
+      operationId: verify
+      description: |
+        `valid` is true when the signature matches the data and the certificate inside the
+        signature; the certificate chain is not required. If the full CAdES-BES check
+        (certificate chain, signing certificate attribute) fails, `warning` describes why.
+        An invalid signature is not an HTTP error: the response is 200 with `valid: false`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/VerifyRequest"
+      responses:
+        "200":
+          description: Verification result.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/VerifyResponse"
+              examples:
+                valid:
+                  value:
+                    valid: true
+                untrusted:
+                  value:
+                    valid: true
+                    warning: "CAdES check: certificate chain could not be built (0x800B010A)"
+                invalid:
+                  value:
+                    valid: false
+                    error:
+                      code: "0x80090006"
+                      message: invalid signature
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /health:
+    get:
+      summary: Health check
+      operationId: health
+      security: []
+      responses:
+        "200":
+          description: Service is up.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: API_KEY
+  schemas:
+    HashAlgorithm:
+      type: string
+      enum: [GR3411_2012_256, GR3411_2012_512]
+    CertificateResponse:
+      type: object
+      required: [certificate, thumbprint, key_bits, valid_from, valid_to]
+      properties:
+        certificate:
+          type: string
+          format: byte
+          description: DER-encoded X.509 certificate.
+        thumbprint:
+          type: string
+          description: SHA-1 hash of the certificate (hex).
+          example: 773c58265ee6581f04f63f69a272549ec9b62c8c
+        key_bits:
+          type: integer
+          enum: [256, 512]
+          description: GOST R 34.10-2012 key size; signatures use the hash of the same size.
+        valid_from:
+          type: string
+          format: date-time
+          description: Start of the certificate validity period (notBefore, UTC).
+          example: "2026-11-30T12:50:47Z"
+        valid_to:
+          type: string
+          format: date-time
+          description: End of the certificate validity period (notAfter, UTC).
+          example: "2030-11-01T12:50:47Z"
+    HashRequest:
+      type: object
+      required: [data, algorithm]
+      additionalProperties: false
+      properties:
+        data:
+          type: string
+          format: byte
+        algorithm:
+          $ref: "#/components/schemas/HashAlgorithm"
+    HashResponse:
+      type: object
+      required: [hash]
+      properties:
+        hash:
+          type: string
+          format: byte
+    SignRequest:
+      type: object
+      required: [format]
+      additionalProperties: false
+      properties:
+        data:
+          type: string
+          format: byte
+          description: Content to sign. Mutually exclusive with `digest`.
+        digest:
+          type: string
+          format: byte
+          description: Hash of the content from `/v1/hash`. Mutually exclusive with `data`.
+        format:
+          type: string
+          enum: [cades-bes, raw]
+    SignResponse:
+      type: object
+      required: [signature]
+      properties:
+        signature:
+          type: string
+          format: byte
+    VerifyRequest:
+      type: object
+      required: [data, signature]
+      additionalProperties: false
+      properties:
+        data:
+          type: string
+          format: byte
+          description: Signed content.
+        signature:
+          type: string
+          format: byte
+          description: Detached CMS / CAdES-BES signature (DER).
+    VerifyResponse:
+      type: object
+      required: [valid]
+      properties:
+        valid:
+          type: boolean
+        warning:
+          type: string
+        error:
+          $ref: "#/components/schemas/Error"
+    Error:
+      type: object
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          example: "0x8010006B"
+        message:
+          type: string
+          example: wrong PIN
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          $ref: "#/components/schemas/Error"
+  responses:
+    BadRequest:
+      description: Invalid request.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: invalid_request
+              message: exactly one of data or digest is required
+    Unauthorized:
+      description: Missing or wrong API key.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: unauthorized
+              message: invalid or missing API key
+    CryptoError:
+      description: CryptoPro error.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/ErrorResponse"
+          example:
+            error:
+              code: "0x8010006B"
+              message: wrong PIN
